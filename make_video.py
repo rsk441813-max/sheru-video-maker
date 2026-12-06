@@ -85,23 +85,23 @@ def make_srt(timings, total):
 
 
 def fetch_clips(keywords, need):
-    key = os.environ["PEXELS_API_KEY"]
+    key = os.environ["PIXABAY_API_KEY"]
     found = {}
     for kw in keywords:
         r = requests.get(
-            "https://api.pexels.com/videos/search",
-            headers={"Authorization": key},
-            params={"query": kw, "orientation": "portrait", "per_page": 10},
+            "https://pixabay.com/api/videos/",
+            params={"key": key, "q": kw, "per_page": 15, "safesearch": "true"},
             timeout=30)
         r.raise_for_status()
-        for v in r.json().get("videos", []):
-            cands = [f for f in v.get("video_files", [])
-                     if f.get("file_type") == "video/mp4" and f.get("width")
-                     and f["width"] <= 1080 and (f.get("height") or 0) >= f["width"]]
-            if cands:
-                found[v["id"]] = max(cands, key=lambda f: f["width"])["link"]
+        for hit in r.json().get("hits", []):
+            vids = hit.get("videos", {})
+            for size in ("medium", "large", "small"):
+                url = (vids.get(size) or {}).get("url")
+                if url:
+                    found[hit["id"]] = url
+                    break
     if not found:
-        raise SystemExit("Pexels se koi clip nahi mili. Keywords badal kar dekho.")
+        raise SystemExit("Pixabay se koi clip nahi mili. Keywords badal kar dekho.")
     ids = list(found)
     random.shuffle(ids)
     files = []
@@ -119,13 +119,17 @@ def fetch_clips(keywords, need):
 def build_video(clips, total):
     n = max(1, math.ceil(total / SEG_SECONDS))
     seg = total / n
-    vf = (f"scale={W}:{H}:force_original_aspect_ratio=increase,"
-          f"crop={W}:{H},fps=30,setsar=1,format=yuv420p")
+    fc = (f"[0:v]split=2[a][b];"
+          f"[a]scale=108:192:force_original_aspect_ratio=increase,crop=108:192,"
+          f"boxblur=4:2,scale={W}:{H}[bg];"
+          f"[b]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];"
+          f"[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=30,setsar=1,format=yuv420p")
     with open("segs.txt", "w") as f:
         for i in range(n):
             out = f"seg_{i}.mp4"
             run(["ffmpeg", "-y", "-loglevel", "error", "-stream_loop", "-1",
-                 "-i", clips[i % len(clips)], "-t", f"{seg:.3f}", "-an", "-vf", vf,
+                 "-i", clips[i % len(clips)], "-t", f"{seg:.3f}", "-an",
+                 "-filter_complex", fc,
                  "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", out])
             f.write(f"file '{out}'\n")
     run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",

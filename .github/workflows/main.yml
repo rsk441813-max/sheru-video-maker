@@ -1,0 +1,52 @@
+
+name: Create AI Video
+
+on:
+  workflow_dispatch:
+    inputs:
+      voiceover:
+        description: "Hindi video script"
+        required: true
+        type: string
+      keywords:
+        description: "Pexels video keywords"
+        required: false
+        default: "forest,nature"
+        type: string
+
+jobs:
+  create-video:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install packages
+        run: |
+          pip install requests edge-tts gTTS
+
+      - name: Create video
+        env:
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          VOICEOVER: ${{ inputs.voiceover }}
+          KEYWORDS: ${{ inputs.keywords }}
+        run: python make_video.py
+
+      - name: Save video
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-video
+          path: final.mp4
+          if-no-files-found: error
+          

@@ -32,7 +32,7 @@ jobs:
           pip install edge-tts gTTS requests
       - name: Make video
         env:
-          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           VOICEOVER: ${{ inputs.voiceover }}
           KEYWORDS: ${{ inputs.keywords }}
         run: python make_video.py

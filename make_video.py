@@ -29,7 +29,6 @@ def split_sentences(text):
 
 
 def tts(text, path):
-    """Free Hindi voice. First choice edge-tts (male Indian voice), backup gTTS."""
     try:
         import edge_tts
         asyncio.run(edge_tts.Communicate(text, VOICE).save(path))
@@ -90,7 +89,7 @@ def fetch_clips(keywords, need):
     for kw in keywords:
         r = requests.get(
             "https://pixabay.com/api/videos/",
-            params={"key": key, "q": kw, "per_page": 15, "safesearch": "true"},
+            params={"key": key, "q": kw, "per_page": 15},
             timeout=30)
         r.raise_for_status()
         for hit in r.json().get("hits", []):
@@ -101,7 +100,7 @@ def fetch_clips(keywords, need):
                     found[hit["id"]] = url
                     break
     if not found:
-        raise SystemExit("Pixabay se koi clip nahi mili. Keywords badal kar dekho.")
+        raise SystemExit("Pixabay se koi clip nahi mili.")
     ids = list(found)
     random.shuffle(ids)
     files = []

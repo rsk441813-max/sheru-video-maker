@@ -3,12 +3,12 @@ name: Make Video
 on:
   workflow_dispatch:
     inputs:
-      voiceover:
-        description: Hindi voiceover text
+      scenes:
+        description: JSON array of {text, speaker, visual}
         required: true
         type: string
       keywords:
-        description: English search words for stock clips, comma separated
+        description: Fallback English search words for stock clips, comma separated
         required: true
         default: dark forest night, lion, elephant
         type: string
@@ -33,7 +33,7 @@ jobs:
       - name: Make video
         env:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-          VOICEOVER: ${{ inputs.voiceover }}
+          SCENES: ${{ inputs.scenes }}
           KEYWORDS: ${{ inputs.keywords }}
         run: python make_video.py
       - name: Publish video

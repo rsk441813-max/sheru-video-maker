@@ -1,4 +1,5 @@
 import asyncio
+import json
 import math
 import os
 import random
@@ -7,7 +8,9 @@ import subprocess
 
 import requests
 
-VOICE = os.environ.get("VOICE", "hi-IN-MadhurNeural")
+VOICE_MALE = os.environ.get("VOICE_MALE", "hi-IN-MadhurNeural")
+VOICE_FEMALE = os.environ.get("VOICE_FEMALE", "hi-IN-SwaraNeural")
+VOICE_NARRATOR = os.environ.get("VOICE_NARRATOR", "hi-IN-MadhurNeural")
 W, H = 1080, 1920
 SEG_SECONDS = 4.0
 
@@ -23,15 +26,19 @@ def duration(path):
     return float(out.strip())
 
 
-def split_sentences(text):
-    parts = re.split(r"(?<=[।!?\.])\s+", text.strip())
-    return [p.strip() for p in parts if p.strip()]
+def voice_for(speaker):
+    s = (speaker or "narrator").strip().lower()
+    if s in ("boy", "male", "man", "ladka", "ladka_awaaz"):
+        return VOICE_MALE
+    if s in ("girl", "female", "woman", "ladki"):
+        return VOICE_FEMALE
+    return VOICE_NARRATOR
 
 
-def tts(text, path):
+def tts(text, path, voice):
     try:
         import edge_tts
-        asyncio.run(edge_tts.Communicate(text, VOICE).save(path))
+        asyncio.run(edge_tts.Communicate(text, voice).save(path))
         if os.path.getsize(path) > 1000:
             return
     except Exception as e:
@@ -40,14 +47,15 @@ def tts(text, path):
     gTTS(text, lang="hi").save(path)
 
 
-def make_voice(text):
+def make_voice(scenes):
     files, timings, t = [], [], 0.0
-    for i, s in enumerate(split_sentences(text)):
+    for i, sc in enumerate(scenes):
         p = f"voice_{i}.mp3"
-        tts(s, p)
+        tts(sc["text"], p, voice_for(sc.get("speaker")))
         d = duration(p)
         files.append(p)
-        timings.append((s, t, t + d))
+        timings.append({"text": sc["text"], "start": t, "end": t + d,
+                         "visual": sc.get("visual", "")})
         t += d
     with open("list.txt", "w") as f:
         for p in files:
@@ -67,10 +75,11 @@ def srt_time(x):
 
 def make_srt(timings, total):
     lines, n = [], 1
-    for text, start, end in timings:
-        words = text.split()
+    for sc in timings:
+        words = sc["text"].split()
         chunks = [words[i:i + 4] for i in range(0, len(words), 4)]
-        weights = [sum(len(w) for w in c) + len(c) for c in chunks]
+        weights = [sum(len(w) for w in c) + len(c) for c in chunks] or [1]
+        start, end = sc["start"], sc["end"]
         t, span = start, end - start
         for c, wt in zip(chunks, weights):
             d = span * wt / sum(weights)
@@ -83,51 +92,57 @@ def make_srt(timings, total):
         f.write("\n".join(lines))
 
 
-def fetch_clips(keywords, need):
-    key = os.environ["PIXABAY_API_KEY"]
-    found = {}
-    for kw in keywords:
-        r = requests.get(
-            "https://pixabay.com/api/videos/",
-            params={"key": key, "q": kw, "per_page": 15},
-            timeout=30)
+def pixabay_search(key, query):
+    r = requests.get(
+        "https://pixabay.com/api/videos/",
+        params={"key": key, "q": query, "per_page": 10},
+        timeout=30)
+    r.raise_for_status()
+    urls = []
+    for hit in r.json().get("hits", []):
+        vids = hit.get("videos", {})
+        for size in ("medium", "large", "small"):
+            url = (vids.get(size) or {}).get("url")
+            if url:
+                urls.append(url)
+                break
+    return urls
+
+
+def fetch_clip_for_scene(key, visual_query, fallback_queries, used_urls):
+    tried = [visual_query] + [q for q in fallback_queries if q != visual_query]
+    for q in tried:
+        if not q:
+            continue
+        urls = pixabay_search(key, q)
+        fresh = [u for u in urls if u not in used_urls]
+        if fresh:
+            return random.choice(fresh)
+        if urls:
+            return random.choice(urls)
+    return None
+
+
+def download(url, path):
+    with requests.get(url, stream=True, timeout=120) as r:
         r.raise_for_status()
-        for hit in r.json().get("hits", []):
-            vids = hit.get("videos", {})
-            for size in ("medium", "large", "small"):
-                url = (vids.get(size) or {}).get("url")
-                if url:
-                    found[hit["id"]] = url
-                    break
-    if not found:
-        raise SystemExit("Pixabay se koi clip nahi mili.")
-    ids = list(found)
-    random.shuffle(ids)
-    files = []
-    for i, vid in enumerate(ids[: math.ceil(need / SEG_SECONDS) + 2]):
-        p = f"clip_{i}.mp4"
-        with requests.get(found[vid], stream=True, timeout=120) as r:
-            r.raise_for_status()
-            with open(p, "wb") as f:
-                for chunk in r.iter_content(1 << 20):
-                    f.write(chunk)
-        files.append(p)
-    return files
+        with open(path, "wb") as f:
+            for chunk in r.iter_content(1 << 20):
+                f.write(chunk)
 
 
-def build_video(clips, total):
-    n = max(1, math.ceil(total / SEG_SECONDS))
-    seg = total / n
+def build_video(scene_clip_paths, timings, total):
     fc = (f"[0:v]split=2[a][b];"
           f"[a]scale=108:192:force_original_aspect_ratio=increase,crop=108:192,"
           f"boxblur=4:2,scale={W}:{H}[bg];"
           f"[b]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];"
           f"[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=30,setsar=1,format=yuv420p")
     with open("segs.txt", "w") as f:
-        for i in range(n):
+        for i, sc in enumerate(timings):
+            seg = max(0.5, sc["end"] - sc["start"])
             out = f"seg_{i}.mp4"
             run(["ffmpeg", "-y", "-loglevel", "error", "-stream_loop", "-1",
-                 "-i", clips[i % len(clips)], "-t", f"{seg:.3f}", "-an",
+                 "-i", scene_clip_paths[i], "-t", f"{seg:.3f}", "-an",
                  "-filter_complex", fc,
                  "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", out])
             f.write(f"file '{out}'\n")
@@ -144,13 +159,34 @@ def build_video(clips, total):
 
 
 def main():
-    text = os.environ["VOICEOVER"].strip()
-    keywords = [k.strip() for k in os.environ.get("KEYWORDS", "forest").split(",") if k.strip()]
-    timings, total = make_voice(text)
+    key = os.environ["PIXABAY_API_KEY"]
+    fallback_queries = [k.strip() for k in os.environ.get("KEYWORDS", "forest").split(",") if k.strip()]
+
+    scenes_raw = os.environ.get("SCENES", "").strip()
+    if scenes_raw:
+        scenes = json.loads(scenes_raw)
+    else:
+        text = os.environ["VOICEOVER"].strip()
+        parts = re.split(r"(?<=[।!?\.])\s+", text)
+        scenes = [{"text": p.strip(), "speaker": "narrator", "visual": fallback_queries[0] if fallback_queries else ""}
+                  for p in parts if p.strip()]
+
+    timings, total = make_voice(scenes)
     make_srt(timings, total)
-    clips = fetch_clips(keywords, total)
-    build_video(clips, total)
-    print(f"Done: final.mp4 ({total:.1f} sec)")
+
+    used_urls = set()
+    clip_paths = []
+    for i, sc in enumerate(timings):
+        url = fetch_clip_for_scene(key, sc["visual"], fallback_queries, used_urls)
+        if url is None:
+            raise SystemExit(f"Scene {i} ('{sc['visual']}') ke liye koi Pixabay clip nahi mili.")
+        used_urls.add(url)
+        p = f"clip_{i}.mp4"
+        download(url, p)
+        clip_paths.append(p)
+
+    build_video(clip_paths, timings, total)
+    print(f"Done: final.mp4 ({total:.1f} sec, {len(scenes)} scenes)")
 
 
 if __name__ == "__main__":

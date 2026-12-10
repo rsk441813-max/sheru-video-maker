@@ -14,6 +14,12 @@ VOICE_NARRATOR = os.environ.get("VOICE_NARRATOR", "hi-IN-MadhurNeural")
 W, H = 1080, 1920
 SEG_SECONDS = 4.0
 
+SPEAKER_STYLE = {
+    "narrator": {"rate": "-2%", "pitch": "-2Hz"},
+    "boy": {"rate": "+6%", "pitch": "+8Hz"},
+    "girl": {"rate": "-4%", "pitch": "+28Hz"},
+}
+
 
 def run(cmd):
     subprocess.run(cmd, check=True)
@@ -29,16 +35,19 @@ def duration(path):
 def voice_for(speaker):
     s = (speaker or "narrator").strip().lower()
     if s in ("boy", "male", "man", "ladka", "ladka_awaaz"):
-        return VOICE_MALE
+        return VOICE_MALE, SPEAKER_STYLE["boy"]
     if s in ("girl", "female", "woman", "ladki"):
-        return VOICE_FEMALE
-    return VOICE_NARRATOR
+        return VOICE_FEMALE, SPEAKER_STYLE["girl"]
+    return VOICE_NARRATOR, SPEAKER_STYLE["narrator"]
 
 
-def tts(text, path, voice):
+def tts(text, path, speaker):
+    voice, style = voice_for(speaker)
     try:
         import edge_tts
-        asyncio.run(edge_tts.Communicate(text, voice).save(path))
+        asyncio.run(edge_tts.Communicate(
+            text, voice, rate=style["rate"], pitch=style["pitch"]
+        ).save(path))
         if os.path.getsize(path) > 1000:
             return
     except Exception as e:
@@ -51,7 +60,7 @@ def make_voice(scenes):
     files, timings, t = [], [], 0.0
     for i, sc in enumerate(scenes):
         p = f"voice_{i}.mp3"
-        tts(sc["text"], p, voice_for(sc.get("speaker")))
+        tts(sc["text"], p, sc.get("speaker"))
         d = duration(p)
         files.append(p)
         timings.append({"text": sc["text"], "start": t, "end": t + d,
@@ -61,7 +70,8 @@ def make_voice(scenes):
         for p in files:
             f.write(f"file '{p}'\n")
     run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
-         "-i", "list.txt", "-c:a", "libmp3lame", "-q:a", "3", "voice.mp3"])
+         "-i", "list.txt", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+         "-c:a", "libmp3lame", "-q:a", "3", "voice.mp3"])
     return timings, duration("voice.mp3")
 
 
@@ -92,6 +102,29 @@ def make_srt(timings, total):
         f.write("\n".join(lines))
 
 
+MOOD_BUCKETS = [
+    (re.compile(r"haunt|ghost|horror|scary|spook|creep|shadow|demon|evil", re.I),
+     ["horror dark", "scary night", "creepy shadow", "dark abandoned"]),
+    (re.compile(r"camera|spy|hidden|record", re.I),
+     ["security camera", "hidden camera", "cctv night"]),
+    (re.compile(r"sad|cry|emotional|tear|grief|lonely", re.I),
+     ["sad emotional", "lonely person", "crying sad"]),
+    (re.compile(r"old man|village|mother|daughter|family|grandfather|grandmother", re.I),
+     ["old man village", "indian family emotional", "village india"]),
+    (re.compile(r"forest|jungle|tree|night", re.I),
+     ["dark forest night", "forest path"]),
+    (re.compile(r"room|house|hallway|wardrobe|bed", re.I),
+     ["dark room house", "empty house night"]),
+]
+
+
+def mood_fallbacks(visual_query):
+    for pattern, extra_terms in MOOD_BUCKETS:
+        if pattern.search(visual_query or ""):
+            return extra_terms
+    return []
+
+
 def pixabay_search(key, query):
     r = requests.get(
         "https://pixabay.com/api/videos/",
@@ -110,7 +143,8 @@ def pixabay_search(key, query):
 
 
 def fetch_clip_for_scene(key, visual_query, fallback_queries, used_urls):
-    tried = [visual_query] + [q for q in fallback_queries if q != visual_query]
+    tried = [visual_query] + mood_fallbacks(visual_query) + \
+        [q for q in fallback_queries if q != visual_query]
     for q in tried:
         if not q:
             continue
